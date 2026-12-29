@@ -233,7 +233,7 @@ async function uploadOne(category, shot) {
   const form = new FormData();
   form.append("report_id", state.reportId);
   form.append("image", shot.blob, "capture.jpg");
-  const res = await fetch(`${API_BASE_URL}/api/uploads${category}`, { method: "POST", body: form });
+  const res = await fetch(`${API_BASE_URL}/api/uploads/${category}`, { method: "POST", body: form });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || `Upload failed for ${category} photo`);
