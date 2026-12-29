@@ -61,14 +61,7 @@ function toast(msg) {
 // ------------------------------------------------------------------------ //
 
 async function startSession() {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/session/start`, { method: "POST" });
-    const data = await res.json();
-    state.reportId = data.report_id;
-  } catch (err) {
-    toast("Couldn't reach the server. Check your connection and try again.");
-    throw err;
-  }
+  state.reportId = `RPT-${Date.now().toString(36).toUpperCase()}`;
 }
 
 // ------------------------------------------------------------------------ //
@@ -231,13 +224,25 @@ function renderReview() {
 
 async function uploadOne(category, shot) {
   const form = new FormData();
+  form.append("file", shot.blob, `${category}.jpg`); // change "file" if /docs expects "image"
+  form.append("category", category);
   form.append("report_id", state.reportId);
-  form.append("image", shot.blob, "capture.jpg");
-  const res = await fetch(`${API_BASE_URL}/api/uploads/${category}`, { method: "POST", body: form });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `Upload failed for ${category} photo`);
+  if (state.location) {
+    form.append("lat", String(state.location.lat));
+    form.append("lng", String(state.location.lng));
+    form.append("accuracy", String(state.location.accuracy));
   }
+
+  const res = await fetch(`${API_BASE_URL}/predict`, {
+    method: "POST",
+    body: form,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || data.error || `Prediction failed for ${category} photo`);
+  }
+  return data;
 }
 
 async function sendReport() {
@@ -255,55 +260,34 @@ async function sendReport() {
   if (els["upload-progress"]) els["upload-progress"].hidden = false;
 
   try {
-    // 1. Location first
-    if (state.location) {
-      await fetch(`${API_BASE_URL}/api/location`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          report_id: state.reportId,
-          lat: state.location.lat,
-          lng: state.location.lng,
-          accuracy: state.location.accuracy,
-        }),
-      });
-    }
-
-    // 2. Photos
+    let lastResult = null;
     for (let i = 0; i < allShots.length; i++) {
       const { category, shot } = allShots[i];
       if (els["upload-progress-label"]) {
-        els["upload-progress-label"].textContent = `Uploading photo ${i + 1} of ${allShots.length}…`;
+        els["upload-progress-label"].textContent = `Analyzing photo ${i + 1} of ${allShots.length}…`;
       }
       if (els["upload-progress-fill"]) {
-        els["upload-progress-fill"].style.width = `${Math.round(((i) / allShots.length) * 100)}%`;
+        els["upload-progress-fill"].style.width = `${Math.round((i / allShots.length) * 100)}%`;
       }
-      await uploadOne(category, shot);
+      lastResult = await uploadOne(category, shot);
     }
 
     if (els["upload-progress-fill"]) els["upload-progress-fill"].style.width = "100%";
     if (els["upload-progress-label"]) els["upload-progress-label"].textContent = "Handing off to the response team…";
 
-    // 3. Finalize
-    const res = await fetch(`${API_BASE_URL}/api/finalize`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ report_id: state.reportId }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Could not finalize the report");
-
     els["case-id"].textContent = state.reportId;
 
+    const verdict = lastResult?.verdict || lastResult?.label || lastResult?.prediction;
+    const confidence = lastResult?.max_confidence ?? lastResult?.confidence;
     const banner = document.getElementById("ai-verdict-banner");
-    if (banner && data.verdict) {
-      const isReal = data.verdict === "REAL";
+    if (banner && verdict) {
+      const isReal = String(verdict).toUpperCase() === "REAL" || String(verdict).toUpperCase() === "ACCIDENT";
       banner.innerHTML = `
         <div style="background: ${isReal ? '#1F8A5F' : '#E8420C'}; color: #fff; padding: 14px; border-radius: 6px; text-align: center;">
           <h3 style="margin: 0; font-family: var(--font-display); font-size: 1.3rem;">
             ${isReal ? '🚨 ACCIDENT VERIFIED (REAL)' : '⚠️ VERIFIED (FAKE ALERT)'}
           </h3>
-          <p style="margin: 4px 0 0; font-size: 0.9rem;">Confidence: <strong>${data.max_confidence}%</strong></p>
+          ${confidence !== undefined ? `<p style="margin: 4px 0 0; font-size: 0.9rem;">Confidence: <strong>${confidence}%</strong></p>` : ""}
         </div>`;
     }
 
@@ -406,6 +390,5 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopCamera();
   } else if (captureEl && captureEl.classList.contains("is-active")) {
-    openCamera();
-  }
-});
+    open
+    
