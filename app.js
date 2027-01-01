@@ -5,7 +5,6 @@
  *                -> review -> (upload) -> success
  */
 
-// Define your backend server URL here (e.g., your Render HTTPS URL or Ngrok tunnel)
 const API_BASE_URL = "https://resqser.onrender.com";
 
 const state = {
@@ -35,16 +34,10 @@ const CATEGORY_CONFIG = {
   },
 };
 
-// ------------------------------------------------------------------------ //
-// Screen management
-// ------------------------------------------------------------------------ //
-
 function showScreen(id) {
   document.querySelectorAll("[data-screen]").forEach((s) => s.classList.remove("is-active"));
   const target = document.getElementById(id);
-  if (target) {
-    target.classList.add("is-active");
-  }
+  if (target) target.classList.add("is-active");
   window.scrollTo(0, 0);
 }
 
@@ -56,24 +49,9 @@ function toast(msg) {
   toast._t = setTimeout(() => els.toast.classList.remove("is-visible"), 3200);
 }
 
-// ------------------------------------------------------------------------ //
-// Session
-// ------------------------------------------------------------------------ //
-
 async function startSession() {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/session/start`, { method: "POST" });
-    const data = await res.json();
-    state.reportId = data.report_id;
-  } catch (err) {
-    toast("Couldn't reach the server. Check your connection and try again.");
-    throw err;
-  }
+  state.reportId = `RPT-${Date.now().toString(36).toUpperCase()}`;
 }
-
-// ------------------------------------------------------------------------ //
-// Camera
-// ------------------------------------------------------------------------ //
 
 async function openCamera() {
   stopCamera();
@@ -81,18 +59,14 @@ async function openCamera() {
 
   try {
     state.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: state.facingMode }
+      video: { facingMode: state.facingMode },
     });
 
     if (els.video) {
       els.video.srcObject = state.stream;
       await els.video.play().catch(() => {});
     }
-
-    // Hide the overlay prompt once camera is running
-    if (els["camera-overlay"]) {
-      els["camera-overlay"].hidden = true;
-    }
+    if (els["camera-overlay"]) els["camera-overlay"].hidden = true;
   } catch (err) {
     console.error("Camera access failed:", err);
     if (els["camera-error"]) els["camera-error"].hidden = false;
@@ -105,9 +79,7 @@ function stopCamera() {
     state.stream.getTracks().forEach((t) => t.stop());
     state.stream = null;
   }
-  if (els.video) {
-    els.video.srcObject = null;
-  }
+  if (els.video) els.video.srcObject = null;
 }
 
 function capturePhoto() {
@@ -122,6 +94,7 @@ function capturePhoto() {
 
   canvas.toBlob(
     (blob) => {
+      if (!blob) return;
       const url = URL.createObjectURL(blob);
       state.shots[state.currentCategory].push({ blob, url });
       renderFilmstrip();
@@ -133,10 +106,9 @@ function capturePhoto() {
 }
 
 function flashShutter() {
-  if (els["btn-shutter"]) {
-    els["btn-shutter"].style.transform = "scale(0.85)";
-    setTimeout(() => (els["btn-shutter"].style.transform = ""), 100);
-  }
+  if (!els["btn-shutter"]) return;
+  els["btn-shutter"].style.transform = "scale(0.85)";
+  setTimeout(() => (els["btn-shutter"].style.transform = ""), 100);
 }
 
 function renderFilmstrip() {
@@ -173,10 +145,6 @@ function showCapture(category) {
   showScreen("screen-capture");
   openCamera();
 }
-
-// ------------------------------------------------------------------------ //
-// Location
-// ------------------------------------------------------------------------ //
 
 function requestLocation() {
   const statusEl = els["location-status"];
@@ -215,10 +183,6 @@ function requestLocation() {
   );
 }
 
-// ------------------------------------------------------------------------ //
-// Review + upload
-// ------------------------------------------------------------------------ //
-
 function renderReview() {
   if (els["summary-scene"]) els["summary-scene"].textContent = state.shots.scene.length;
   if (els["summary-victim"]) els["summary-victim"].textContent = state.shots.victim.length;
@@ -231,13 +195,22 @@ function renderReview() {
 
 async function uploadOne(category, shot) {
   const form = new FormData();
-  form.append("report_id", state.reportId);
-  form.append("image", shot.blob, "capture.jpg");
-  const res = await fetch(`${API_BASE_URL}/api/upload/${category}`, { method: "POST", body: form });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `Upload failed for ${category} photo`);
+  form.append("file", shot.blob, `${category}.jpg`);
+  if (state.location) {
+    form.append("lat", String(state.location.lat));
+    form.append("lng", String(state.location.lng));
   }
+
+  const res = await fetch(`${API_BASE_URL}/predict`, {
+    method: "POST",
+    body: form,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || data.error || `Prediction failed for ${category} photo`);
+  }
+  return data;
 }
 
 async function sendReport() {
@@ -255,55 +228,34 @@ async function sendReport() {
   if (els["upload-progress"]) els["upload-progress"].hidden = false;
 
   try {
-    // 1. Location first
-    if (state.location) {
-      await fetch(`${API_BASE_URL}/api/location`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          report_id: state.reportId,
-          lat: state.location.lat,
-          lng: state.location.lng,
-          accuracy: state.location.accuracy,
-        }),
-      });
-    }
-
-    // 2. Photos
+    let lastResult = null;
     for (let i = 0; i < allShots.length; i++) {
       const { category, shot } = allShots[i];
       if (els["upload-progress-label"]) {
-        els["upload-progress-label"].textContent = `Uploading photo ${i + 1} of ${allShots.length}…`;
+        els["upload-progress-label"].textContent = `Analyzing photo ${i + 1} of ${allShots.length}…`;
       }
       if (els["upload-progress-fill"]) {
-        els["upload-progress-fill"].style.width = `${Math.round(((i) / allShots.length) * 100)}%`;
+        els["upload-progress-fill"].style.width = `${Math.round((i / allShots.length) * 100)}%`;
       }
-      await uploadOne(category, shot);
+      lastResult = await uploadOne(category, shot);
     }
 
     if (els["upload-progress-fill"]) els["upload-progress-fill"].style.width = "100%";
     if (els["upload-progress-label"]) els["upload-progress-label"].textContent = "Handing off to the response team…";
 
-    // 3. Finalize
-    const res = await fetch(`${API_BASE_URL}/api/finalize`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ report_id: state.reportId }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Could not finalize the report");
+    if (els["case-id"]) els["case-id"].textContent = state.reportId || "";
 
-    els["case-id"].textContent = state.reportId;
-
+    const verdict = lastResult?.verdict || lastResult?.raw_class;
+    const confidence = lastResult?.confidence;
     const banner = document.getElementById("ai-verdict-banner");
-    if (banner && data.verdict) {
-      const isReal = data.verdict === "REAL";
+    if (banner && verdict) {
+      const isReal = String(verdict).toUpperCase() === "REAL";
       banner.innerHTML = `
-        <div style="background: ${isReal ? '#1F8A5F' : '#E8420C'}; color: #fff; padding: 14px; border-radius: 6px; text-align: center;">
+        <div style="background: ${isReal ? "#1F8A5F" : "#E8420C"}; color: #fff; padding: 14px; border-radius: 6px; text-align: center;">
           <h3 style="margin: 0; font-family: var(--font-display); font-size: 1.3rem;">
-            ${isReal ? '🚨 ACCIDENT VERIFIED (REAL)' : '⚠️ VERIFIED (FAKE ALERT)'}
+            ${isReal ? "🚨 ACCIDENT VERIFIED (REAL)" : "⚠️ VERIFIED (FAKE ALERT)"}
           </h3>
-          <p style="margin: 4px 0 0; font-size: 0.9rem;">Confidence: <strong>${data.max_confidence}%</strong></p>
+          ${confidence !== undefined ? `<p style="margin: 4px 0 0; font-size: 0.9rem;">Confidence: <strong>${confidence}%</strong></p>` : ""}
         </div>`;
     }
 
@@ -318,8 +270,7 @@ async function sendReport() {
 }
 
 function resetState() {
-  Object.values(state.shots.scene).forEach((s) => URL.revokeObjectURL(s.url));
-  Object.values(state.shots.victim).forEach((s) => URL.revokeObjectURL(s.url));
+  [...state.shots.scene, ...state.shots.victim].forEach((s) => URL.revokeObjectURL(s.url));
   state.reportId = null;
   state.shots = { scene: [], victim: [] };
   state.location = null;
@@ -330,10 +281,6 @@ function resetState() {
     els["location-status"].className = "location__status";
   }
 }
-
-// ------------------------------------------------------------------------ //
-// Wire up events
-// ------------------------------------------------------------------------ //
 
 if (els["btn-start"]) {
   els["btn-start"].addEventListener("click", async () => {
@@ -349,51 +296,30 @@ if (els["btn-start"]) {
   });
 }
 
-if (els["btn-allow-camera"]) {
-  els["btn-allow-camera"].addEventListener("click", openCamera);
-}
-
-if (els["btn-shutter"]) {
-  els["btn-shutter"].addEventListener("click", capturePhoto);
-}
-
+if (els["btn-allow-camera"]) els["btn-allow-camera"].addEventListener("click", openCamera);
+if (els["btn-shutter"]) els["btn-shutter"].addEventListener("click", capturePhoto);
 if (els["btn-switch-camera"]) {
   els["btn-switch-camera"].addEventListener("click", () => {
     state.facingMode = state.facingMode === "environment" ? "user" : "environment";
     openCamera();
   });
 }
-
-if (els["btn-retry-camera"]) {
-  els["btn-retry-camera"].addEventListener("click", openCamera);
-}
-
+if (els["btn-retry-camera"]) els["btn-retry-camera"].addEventListener("click", openCamera);
 if (els["btn-capture-continue"]) {
   els["btn-capture-continue"].addEventListener("click", () => {
     stopCamera();
     CATEGORY_CONFIG[state.currentCategory].nextScreen();
   });
 }
-
-if (els["btn-share-location"]) {
-  els["btn-share-location"].addEventListener("click", requestLocation);
-}
-
+if (els["btn-share-location"]) els["btn-share-location"].addEventListener("click", requestLocation);
 if (els["btn-location-continue"]) {
   els["btn-location-continue"].addEventListener("click", () => {
     renderReview();
     showScreen("screen-review");
   });
 }
-
-if (els["btn-back-to-capture"]) {
-  els["btn-back-to-capture"].addEventListener("click", () => showCapture("scene"));
-}
-
-if (els["btn-send"]) {
-  els["btn-send"].addEventListener("click", sendReport);
-}
-
+if (els["btn-back-to-capture"]) els["btn-back-to-capture"].addEventListener("click", () => showCapture("scene"));
+if (els["btn-send"]) els["btn-send"].addEventListener("click", sendReport);
 if (els["btn-new-report"]) {
   els["btn-new-report"].addEventListener("click", () => {
     resetState();
