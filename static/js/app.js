@@ -6,7 +6,7 @@
  */
 
 // Define your backend server URL here (e.g., your Render HTTPS URL or Ngrok tunnel)
-const API_BASE_URL = "https://resqser.onrender.com/";
+const API_BASE_URL = "https://resqser.onrender.com";
 
 const state = {
   reportId: null,
@@ -233,7 +233,7 @@ async function uploadOne(category, shot) {
   const form = new FormData();
   form.append("report_id", state.reportId);
   form.append("image", shot.blob, "capture.jpg");
-  const res = await fetch(`${API_BASE_URL}/api/upload/${category}`, { method: "POST", body: form });
+  const res = await fetch(`${API_BASE_URL}/predict${category}`, { method: "POST", body: form });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || `Upload failed for ${category} photo`);
